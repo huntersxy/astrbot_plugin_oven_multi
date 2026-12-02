@@ -10,6 +10,7 @@ from openai import AsyncOpenAI
 from astrbot.api import logger
 
 from .bili_wire import INFLATED_MAX_CONTEXT_TOKENS
+from .host_compat import agent_config
 
 
 class BiliAutoTakeover:
@@ -112,10 +113,8 @@ class BiliAutoTakeover:
                 self.warn("无法确认实际聊天模型，本轮未新增接管。")
                 return
             effective = self.plugin.context.get_config(umo) if umo else self.plugin._host_config()
-            fallback = (
-                (((effective or {}).get("agent_runner") or {}).get("config") or {})
-                .get("model", {})
-                .get("fallback_provider_ids", [])
+            fallback = agent_config(effective).get("model", {}).get(
+                "fallback_provider_ids", []
             )
             fallback = fallback if isinstance(fallback, list) else []
             seed = (self.plugin.config.get("bili") or {}).get("provider_ids", []) if initial else []

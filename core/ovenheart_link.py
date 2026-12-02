@@ -8,9 +8,9 @@ import re
 
 from astrbot.api import logger
 from astrbot.api.platform import MessageType
-from astrbot.core.star.session_plugin_manager import SessionPluginManager
 
 from .constants import PLUGIN_NAME
+from .host_compat import plugin_enabled
 from .jev_judge import build_advice, build_state
 
 
@@ -72,8 +72,8 @@ class OvenHeartLink:
         plugins = self.plugin.context.get_config(event.unified_msg_origin).get("plugin_set", ["*"])
         if plugins != ["*"] and PLUGIN_NAME not in plugins:
             return False
-        return await SessionPluginManager.is_plugin_enabled_for_session(
-            event.unified_msg_origin, PLUGIN_NAME
+        return await plugin_enabled(
+            self.plugin.context, event.unified_msg_origin, PLUGIN_NAME
         )
 
     def signature(self):

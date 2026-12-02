@@ -1706,7 +1706,10 @@ class MemeWiki:
         try:
             from types import SimpleNamespace
 
-            from astrbot.core.tools import web_search_tools as wst
+            try:
+                from astrbot.core.astr_agent_runtime.tools import web_search_tools as wst
+            except ImportError:  # AstrBot < 4.30
+                from astrbot.core.tools import web_search_tools as wst
 
             cfg = self.context.get_config(umo=event.unified_msg_origin)
             ps = cfg.get("provider_settings", {}) if cfg else {}
@@ -1731,7 +1734,10 @@ class MemeWiki:
             shim = SimpleNamespace(context=SimpleNamespace(event=event, context=self.context))
             tool = getattr(wst, cls_name)()
             timeout = float(self.config.get("search_timeout", 6) or 6)
-            res = await asyncio.wait_for(tool.call(shim, query=query, count=5), timeout=timeout)
+            res = await asyncio.wait_for(
+                tool.call(shim, query=query, count=5, max_results=5),
+                timeout=timeout,
+            )
             text = str(res or "").strip()
             if not text or text.startswith("Error"):
                 logger.info(f"[memewiki] AstrBot 搜索无结果({provider}): {text[:80]}")

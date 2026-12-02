@@ -69,6 +69,7 @@ from .core.constants import (
 )
 from .core.douyin_live import DouyinLiveMonitor
 from .core.file_reader import FileParseError, FileReaderManager
+from .core.host_compat import agent_config
 from .core.jev_active import JevActive
 from .core.jev_scenes import JevScenes
 from .core.memewiki import MemeWiki
@@ -757,9 +758,7 @@ class OvenMultiPlugin(Star):
 
     def _fallback_provider_ids(self) -> list[str]:
         try:
-            model = ((self._host_config().get("agent_runner") or {}).get("config") or {}).get(
-                "model"
-            )
+            model = agent_config(self._host_config()).get("model")
             return [str(x) for x in (model or {}).get("fallback_provider_ids") or []]
         except Exception:  # noqa: BLE001
             return []
@@ -881,9 +880,7 @@ class OvenMultiPlugin(Star):
         if not view:
             return None
         with contextlib.suppress(Exception):
-            model = ((self._host_config().get("agent_runner") or {}).get("config") or {}).get(
-                "model"
-            )
+            model = agent_config(self._host_config()).get("model")
             pid = str((model or {}).get("provider_id") or "")
             if pid in view:
                 return pid

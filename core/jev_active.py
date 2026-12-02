@@ -7,8 +7,7 @@ import re
 import time
 import weakref
 
-from astrbot.core.star.session_llm_manager import SessionServiceManager
-
+from .host_compat import should_process_llm
 from .jev_judge import build_state
 from .jev_transport import REPLY_QUESTION, SystemOne, probability
 
@@ -77,7 +76,7 @@ class JevActive:
         host = plugin.context.get_config(event.unified_msg_origin)
         if not host.get("provider_settings", {}).get("enable", True):
             return False
-        if not await SessionServiceManager.should_process_llm_request(event):
+        if not await should_process_llm(plugin.context, event):
             return False
         room = self.room(event)
         now = time.monotonic()

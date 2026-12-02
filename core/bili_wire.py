@@ -15,7 +15,7 @@
 """接管/恢复引擎：把对话 provider 的 api_base 指向 bili 代理并等效停用原生压缩。
 
 安全设计：
-- 拷贝后整条替换 provider 条目与 agent_runner 子树——配置文件里的条目与运行中
+- 拷贝后整条替换 provider 条目与 agent 原生配置子树——配置文件里的条目与运行中
   provider 实例共享 dict 引用，原地改会造成「SDK 客户端仍旧地址、压缩阈值已变」
   的半生效状态；
 - 接管记录只存被改字段的原值与写入值（绝不复制 API Key），恢复时三方比对
@@ -68,6 +68,33 @@ class BiliWireManager:
     def __init__(self, host_config_get: Callable[[], dict], data_dir: Path):
         self._host_config_get = host_config_get
         self.record_path = Path(data_dir) / RECORD_FILENAME
+
+    @staticmethod
+    def _agent_root(host_config: dict) -> dict:
+        """Return the native agent subtree for AstrBot 4.30 or older layouts."""
+        agent = host_config.get("agent")
+        if isinstance(agent, dict):
+            return agent
+        runner = host_config.get("agent_runner")
+        if not isinstance(runner, dict):
+            runner = {}
+            host_config["agent_runner"] = runner
+        return runner
+
+    @classmethod
+    def _agent_config(cls, host_config: dict) -> dict:
+        config = cls._agent_root(host_config).get("config")
+        return config if isinstance(config, dict) else {}
+
+    @classmethod
+    def _set_agent_config(cls, host_config: dict, config: dict) -> None:
+        cls._agent_root(host_config)["config"] = config
+
+    @classmethod
+    def _agent_config_target(cls, host_config: dict) -> str:
+        if isinstance(host_config.get("agent"), dict):
+            return "agent.config"
+        return "agent_runner.config"
 
     # ── 记录读写 ─────────────────────────────────────────────────────────
 
@@ -167,9 +194,10 @@ class BiliWireManager:
         entries = self._provider_entries(host_config)
         rows, skipped = [], []
         comp = self._compression_dict(host_config)
+        comp_target = f"{self._agent_config_target(host_config)}.compression"
         rows.append(
             {
-                "target": "agent_runner.config.compression",
+                "target": comp_target,
                 "field": "max_turns",
                 "old": comp.get("max_turns"),
                 "new": RECIPE_MAX_TURNS,
@@ -177,7 +205,7 @@ class BiliWireManager:
         )
         rows.append(
             {
-                "target": "agent_runner.config.compression",
+                "target": comp_target,
                 "field": "overflow_strategy",
                 "old": comp.get("overflow_strategy"),
                 "new": RECIPE_OVERFLOW_STRATEGY,
@@ -304,7 +332,7 @@ class BiliWireManager:
 
         # 2) 改配置（拷贝后整条替换），失败则回滚内存并撤销记录
         backup_entries = list(entries)
-        backup_runner = json.loads(json.dumps(host_config.get("agent_runner") or {}))
+        backup_runner_config = json.loads(json.dumps(self._agent_config(host_config)))
         try:
             for pid in provider_ids:
                 index, entry = self._find_entry(entries, pid)
@@ -315,21 +343,19 @@ class BiliWireManager:
                 new_entry["max_context_tokens"] = INFLATED_MAX_CONTEXT_TOKENS
                 entries[index] = new_entry
 
-            runner = dict(host_config.get("agent_runner") or {})
-            runner_config = dict(runner.get("config") or {})
+            runner_config = dict(self._agent_config(host_config))
             comp = dict(runner_config.get("compression") or {})
             comp["max_turns"] = RECIPE_MAX_TURNS
             comp["overflow_strategy"] = RECIPE_OVERFLOW_STRATEGY
             runner_config["compression"] = comp
-            runner["config"] = runner_config
-            host_config["agent_runner"] = runner
+            self._set_agent_config(host_config, runner_config)
 
             save = getattr(host_config, "save_config", None)
             if callable(save):
                 save()
         except Exception as exc:  # noqa: BLE001
             entries[:] = backup_entries
-            host_config["agent_runner"] = backup_runner
+            self._set_agent_config(host_config, backup_runner_config)
             return {
                 "ok": False,
                 "message": f"宿主配置持久化失败（{type(exc).__name__}），已回滚内存；"
@@ -430,7 +456,7 @@ class BiliWireManager:
         host_config = self._host_config_get()
         entries = self._provider_entries(host_config)
         backup_entries = list(entries)
-        backup_runner = host_config.get("agent_runner")
+        backup_runner_config = json.loads(json.dumps(self._agent_config(host_config)))
         restored: list[str] = []
         skipped: list[dict] = []
 
@@ -468,15 +494,14 @@ class BiliWireManager:
                 apply(new_entry, f"provider[{pid}]", field, spec)
             entries[index] = new_entry
 
-        runner = dict(host_config.get("agent_runner") or {})
-        runner_config = dict(runner.get("config") or {})
+        runner_config = dict(self._agent_config(host_config))
         comp = dict(runner_config.get("compression") or {})
+        comp_target = f"{self._agent_config_target(host_config)}.compression"
         for field, spec in (record.get("compression") or {}).items():
             if field in ("max_turns", "overflow_strategy"):
-                apply(comp, "agent_runner.config.compression", field, spec)
+                apply(comp, comp_target, field, spec)
         runner_config["compression"] = comp
-        runner["config"] = runner_config
-        host_config["agent_runner"] = runner
+        self._set_agent_config(host_config, runner_config)
 
         save = getattr(host_config, "save_config", None)
         try:
@@ -484,10 +509,7 @@ class BiliWireManager:
                 save()
         except Exception as exc:
             entries[:] = backup_entries
-            if backup_runner is None:
-                host_config.pop("agent_runner", None)
-            else:
-                host_config["agent_runner"] = backup_runner
+            self._set_agent_config(host_config, backup_runner_config)
             return {
                 "ok": False,
                 "message": f"恢复配置写入失败（{type(exc).__name__}），"
@@ -533,7 +555,7 @@ class BiliWireManager:
         host_config = self._host_config_get()
         entries = self._provider_entries(host_config)
         backup_entries = list(entries)
-        backup_runner = host_config.get("agent_runner")
+        backup_runner_config = json.loads(json.dumps(self._agent_config(host_config)))
         expanded = json.loads(json.dumps(record))
         expanded["host"] = host
         expanded["port"] = port
@@ -590,8 +612,7 @@ class BiliWireManager:
                 unchanged.append(pid)
 
         # Keep compression recipe aligned with the wire contract.
-        runner = dict(host_config.get("agent_runner") or {})
-        runner_config = dict(runner.get("config") or {})
+        runner_config = dict(self._agent_config(host_config))
         comp = dict(runner_config.get("compression") or {})
         compression = dict(expanded.get("compression") or {})
         compression_changed = False
@@ -611,8 +632,7 @@ class BiliWireManager:
         expanded["compression"] = compression
         if compression_changed:
             runner_config["compression"] = comp
-            runner["config"] = runner_config
-            host_config["agent_runner"] = runner
+            self._set_agent_config(host_config, runner_config)
 
         if not expanded.get("providers"):
             # Nothing left to keep wired — fall back to a full restore.
@@ -633,10 +653,7 @@ class BiliWireManager:
             self._save_record(expanded)
         except OSError:
             entries[:] = backup_entries
-            if backup_runner is None:
-                host_config.pop("agent_runner", None)
-            else:
-                host_config["agent_runner"] = backup_runner
+            self._set_agent_config(host_config, backup_runner_config)
             return {"ok": False, "message": "接管记录写入失败，未修改配置。"}
 
         save = getattr(host_config, "save_config", None)
@@ -645,10 +662,7 @@ class BiliWireManager:
                 save()
         except Exception as exc:
             entries[:] = backup_entries
-            if backup_runner is None:
-                host_config.pop("agent_runner", None)
-            else:
-                host_config["agent_runner"] = backup_runner
+            self._set_agent_config(host_config, backup_runner_config)
             return {
                 "ok": False,
                 "message": f"修复写入失败（{type(exc).__name__}），内存已回滚，请重试。",
@@ -826,7 +840,7 @@ class BiliWireManager:
                 return index, entry
         return -1, None
 
-    @staticmethod
-    def _compression_dict(host_config: dict) -> dict:
-        comp = ((host_config.get("agent_runner") or {}).get("config") or {}).get("compression")
+    @classmethod
+    def _compression_dict(cls, host_config: dict) -> dict:
+        comp = cls._agent_config(host_config).get("compression")
         return comp if isinstance(comp, dict) else {}
